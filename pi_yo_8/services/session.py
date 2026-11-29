@@ -181,4 +181,5 @@ class GuildSession:
         else:
             self.empty_channel_loop_count = 0
 
+        self.music.maybe_preload_next_track()
         await self.embed.task_loop()

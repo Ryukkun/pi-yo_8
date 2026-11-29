@@ -172,6 +172,39 @@ class PlayerService:
             if self.player_track.is_paused():
                 self.player_track.resume()
 
+    def maybe_preload_next_track(self, threshold_seconds: float = 15.0) -> bool:
+        """
+        再生中の曲の残り時間が threshold_seconds 以下になったら次の1曲だけを先読みする。
+        再生時間(duration)が不明な場合や単曲ループ中は先読みしない。
+        """
+        if not self.player_track.has_audio_data() or self.player_track.is_paused():
+            return False
+        if self.status.loop:
+            return False
+
+        current_track = self.player_track.track
+        if not current_track or current_track.duration is None or current_track.duration <= 0:
+            return False
+
+        speed_val = max(0.1, float(self.player_track.speed.get()))
+        remaining_seconds = (current_track.duration - self.player_track.timer) / speed_val
+        if remaining_seconds > threshold_seconds:
+            return False
+
+        upcoming = self.queue.get_next_items(2)
+        if len(upcoming) < 2:
+            return False
+
+        next_track = upcoming[1]
+        if not isinstance(next_track, Track) or next_track is current_track:
+            return False
+        if next_track.is_stream_ready() or next_track.is_loading():
+            return False
+
+        _log.info(f"{self.guild_name} : Preloading next track '{next_track.title}' (remaining={remaining_seconds:.1f}s)")
+        asyncio.create_task(ensure_track_playable(next_track, on_status=self.on_status_report))
+        return True
+
     async def seek_or_skip(self, skip_input: str | None) -> None:
         if not skip_input:
             await self.skip_tracks(1)

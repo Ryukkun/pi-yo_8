@@ -122,14 +122,9 @@ class LazyPlaylist(Playlist):
             entry_index += 1
 
     def _preload_upcoming_entries(self, count: int = 2) -> None:
-        if not self.next_indexes:
-            return
-        for i in range(min(len(self.next_indexes), count)):
-            idx = self.next_indexes[i]
-            if idx < len(self.entries):
-                entry = self.entries[idx]
-                if not entry.is_stream_ready() and not entry.is_loading():
-                    asyncio.create_task(ensure_track_playable(entry, on_status=self.on_status))
+        # 再生開始時の並列バースト（YouTube 403対策）を防ぐため、ここでは即時先読みを行わず
+        # PlayerService.maybe_preload_next_track() から残り時間ベースで次曲のみ先読みする
+        return
 
     async def get_current_track(self) -> Track | None:
         if not self.next_indexes:
