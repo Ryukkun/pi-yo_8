@@ -105,8 +105,6 @@ class LazyPlaylist(Playlist):
             else:
                 self.next_indexes.append(i)
 
-        self._preload_upcoming_entries()
-
     async def set_next_index_by_video_id(self, video_id: str) -> bool:
         entry_index = 0
         while True:
@@ -117,14 +115,8 @@ class LazyPlaylist(Playlist):
             if entry.id == video_id or (entry.raw_info and entry.raw_info.get("id") == video_id):
                 self.next_indexes.clear()
                 self.next_indexes.append(entry_index)
-                self._preload_upcoming_entries()
                 return True
             entry_index += 1
-
-    def _preload_upcoming_entries(self, count: int = 2) -> None:
-        # 再生開始時の並列バースト（YouTube 403対策）を防ぐため、ここでは即時先読みを行わず
-        # PlayerService.maybe_preload_next_track() から残り時間ベースで次曲のみ先読みする
-        return
 
     async def get_current_track(self) -> Track | None:
         if not self.next_indexes:
