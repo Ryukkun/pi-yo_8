@@ -9,6 +9,7 @@ from pi_yo_8.sources.extractor import YTDLP_VIDEO_PARAMS
 from pi_yo_8.sources.http import is_url_accessible
 from pi_yo_8.sources.manager import YTDLPManager
 from pi_yo_8.sources.mapper import map_info_to_track
+from pi_yo_8.sources.matcher import select_best_youtube_candidate
 from pi_yo_8.sources.status import StatusManager, YTDLPInfoType
 
 _log = logging.getLogger(__name__)
@@ -188,9 +189,12 @@ async def _resolve_youtube_url(
     search_query: str,
     title: str,
     on_status: Callable[[StatusManager], None] | None = None,
+    *,
+    artist: str | None = None,
+    duration: float | None = None,
 ) -> tuple[str | None, bool]:
-    """検索クエリからYouTube動画URLを1件取得する (extract_flatによる第1段階)"""
-    target_query = f"ytsearch1:{search_query}"
+    """検索クエリからYouTube動画URLを複数候補の中からスコアリングして取得する (extract_flatによる第1段階)"""
+    target_query = f"ytsearch5:{search_query}"
     _log.info(f"Searching YouTube URL for external track '{title}': {target_query}")
     extractor = YTDLPManager.get_extractor(YTDLP_VIDEO_PARAMS)
     gen, sm = extractor.extract_raw_info(target_query)
@@ -201,14 +205,35 @@ async def _resolve_youtube_url(
     if sm.is_rate_limited:
         await gen.aclose()
         return None, True
+
+    candidates: list[dict[str, Any]] = []
     try:
         async for info in gen:
-            if video_url := info.get("webpage_url") or info.get("original_url") or info.get("url"):
+            candidates.append(info)
+            if len(candidates) >= 5:
                 await gen.aclose()
-                return str(video_url), False
+                break
     except Exception as e:
         _log.error(f"Failed to search YouTube URL for '{title}': {e}", exc_info=True)
-    return None, sm.is_rate_limited
+
+    selected = select_best_youtube_candidate(
+        candidates,
+        target_title=title,
+        target_artist=artist,
+        target_duration=duration,
+    )
+    if selected is None:
+        return None, sm.is_rate_limited
+
+    best_info, best_score = selected
+    video_url = best_info.get("webpage_url") or best_info.get("original_url") or best_info.get("url")
+    if not video_url:
+        return None, sm.is_rate_limited
+    _log.info(
+        f"Matched YouTube candidate for '{title}': '{best_info.get('title')}' "
+        f"(score={best_score:.1f}, duration={best_info.get('duration')}s, url={video_url})"
+    )
+    return str(video_url), False
 
 
 async def _do_extract_stream(track: Track, on_status: Callable[[StatusManager], None] | None = None) -> bool:
@@ -220,7 +245,13 @@ async def _do_extract_stream(track: Track, on_status: Callable[[StatusManager], 
         assert isinstance(search_query, str)
         target_url = track.raw_info.get("resolved_youtube_url")
         if not target_url:
-            target_url, rate_limited = await _resolve_youtube_url(search_query, track.title, on_status)
+            target_url, rate_limited = await _resolve_youtube_url(
+                search_query,
+                track.title,
+                on_status,
+                artist=track.uploader,
+                duration=track.duration,
+            )
             if not target_url:
                 track.rate_limited = rate_limited
                 return False

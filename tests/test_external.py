@@ -285,7 +285,7 @@ async def test_lazy_playlist_from_tracks_and_extract_external():
 
     mock_extractor = MagicMock()
     mock_extractor.extract_raw_info.side_effect = [
-        (fake_search_gen(), StatusManager("ytsearch1:Original Artist - Original Spotify Title")),
+        (fake_search_gen(), StatusManager("ytsearch5:Original Artist - Original Spotify Title")),
         (fake_video_gen(), StatusManager("https://www.youtube.com/watch?v=yt123")),
     ]
 
@@ -296,7 +296,7 @@ async def test_lazy_playlist_from_tracks_and_extract_external():
     assert mock_get_ext.call_count == 2
     mock_get_ext.assert_any_call(YTDLP_VIDEO_PARAMS)
     assert mock_extractor.extract_raw_info.call_args_list[0].args == (
-        "ytsearch1:Original Artist - Original Spotify Title",
+        "ytsearch5:Original Artist - Original Spotify Title",
     )
     assert mock_extractor.extract_raw_info.call_args_list[1].args == ("https://www.youtube.com/watch?v=yt123",)
     assert t1.is_stream_ready()
