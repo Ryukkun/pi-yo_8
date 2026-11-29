@@ -31,6 +31,7 @@ class EmbedController:
         self.main_display: Message | None = None
         self.options_display: Message | None = None
         self._scheduled_task: asyncio.Task[None] | None = None
+        self._refresh_lock = asyncio.Lock()
         self._was_active_playback: bool = False
         self._was_active_extraction: bool = False
 
@@ -71,48 +72,91 @@ class EmbedController:
             pass
 
     async def create_and_send_main_display(self) -> None:
+        async with self._refresh_lock:
+            await self._create_and_send_main_display_locked()
+
+    async def _create_and_send_main_display_locked(self) -> None:
         try:
             self.last_update_time = time.time()
-            if self.latest_action_channel:
-                embeds = await self.build_main_embeds()
-                play_option = False
-                if self.main_display:
-                    try:
-                        await self.main_display.delete()
-                        if self.options_display:
-                            await self.options_display.delete()
-                            play_option = True
-                    except NotFound:
-                        pass
+            channel = self.latest_action_channel
+            if not channel:
+                return
 
-                self.main_display = await self.latest_action_channel.send(
-                    embeds=embeds, view=PlayerControlsView(self.guild_session)
-                )
-                self.options_display = (
-                    await send_play_option_message(self.latest_action_channel, self.guild_session)
-                    if play_option
-                    else None
-                )
+            embeds = await self.build_main_embeds()
+            play_option = False
+            if self.main_display:
+                try:
+                    await self.main_display.delete()
+                except NotFound:
+                    pass
+                except Exception as e:
+                    _log.warning(f"Failed to delete previous main_display: {e}")
+                self.main_display = None
+
+            if self.options_display:
+                try:
+                    await self.options_display.delete()
+                    play_option = True
+                except NotFound:
+                    pass
+                except Exception as e:
+                    _log.warning(f"Failed to delete previous options_display: {e}")
+                self.options_display = None
+
+            self.main_display = await channel.send(
+                embeds=embeds, view=PlayerControlsView(self.guild_session)
+            )
+            self.options_display = (
+                await send_play_option_message(channel, self.guild_session)
+                if play_option
+                else None
+            )
         except Exception:
             _log.info(f"Embed.create_and_send_main_display - {self.guild_session.guild.name}", exc_info=True)
 
     async def refresh_main_display(self) -> None:
-        self.last_update_time = time.time()
-        if not self.latest_action_channel:
-            return
+        async with self._refresh_lock:
+            self.last_update_time = time.time()
+            channel = self.latest_action_channel
+            if not channel:
+                return
 
-        if last_message := self.latest_action_channel.last_message:
-            if self.guild_session.bot.user and self.guild_session.bot.user.id == last_message.author.id:
-                if last_message.embeds:
-                    if embed_color := last_message.embeds[-1].colour:
-                        if embed_color.value == EmbedTemplates.get_persistent_color().value and self.main_display:
-                            if await self._update_main_display(self.main_display):
-                                return
+            # 既存の main_display が同じチャンネルの最下部にある場合は last_message キャッシュの有無に関わらず更新
+            last_message_id = getattr(channel, "last_message_id", None)
+            if self.main_display and self.main_display.channel.id == channel.id:
+                is_at_bottom = last_message_id == self.main_display.id or (
+                    self.options_display is not None and last_message_id == self.options_display.id
+                )
+                if is_at_bottom and await self._update_main_display(self.main_display):
+                    return
 
-                        if embed_color.value == EmbedTemplates.get_player_color().value:
-                            if await self._update_main_display(last_message):
-                                return
-        await self.create_and_send_main_display()
+            if last_message := channel.last_message:
+                if self.guild_session.bot.user and self.guild_session.bot.user.id == last_message.author.id:
+                    if last_message.embeds:
+                        if embed_color := last_message.embeds[-1].colour:
+                            if (
+                                embed_color.value == EmbedTemplates.get_persistent_color().value
+                                and self.main_display
+                                and self.main_display.channel.id == channel.id
+                            ):
+                                if await self._update_main_display(self.main_display):
+                                    return
+
+                            if embed_color.value == EmbedTemplates.get_player_color().value:
+                                if (
+                                    self.main_display
+                                    and self.main_display.id != last_message.id
+                                ):
+                                    try:
+                                        await self.main_display.delete()
+                                    except NotFound:
+                                        pass
+                                    except Exception as e:
+                                        _log.warning(f"Failed to delete stale main_display: {e}")
+                                self.main_display = last_message
+                                if await self._update_main_display(last_message):
+                                    return
+            await self._create_and_send_main_display_locked()
 
     async def _update_main_display(self, target_message: Message) -> bool:
         embeds = await self.build_main_embeds()
@@ -143,15 +187,20 @@ class EmbedController:
 
         try:
             if change_view:
-                await target_message.edit(embeds=embeds, view=view)
+                self.main_display = await target_message.edit(embeds=embeds, view=view)
             else:
                 # API節約: Embed内容に変化がなければ送信をスキップ
                 if [e.to_dict() for e in target_message.embeds] == [e.to_dict() for e in embeds]:
                     return True
-                await target_message.edit(embeds=embeds)
+                self.main_display = await target_message.edit(embeds=embeds)
             return True
         except NotFound:
+            if self.main_display and self.main_display.id == target_message.id:
+                self.main_display = None
             return False
+        except Exception as e:
+            _log.warning(f"Embed._update_main_display failed - {self.guild_session.guild.name}: {e}")
+            return True
 
     async def build_main_embed(self) -> Embed:
         snap = self.guild_session.get_snapshot()

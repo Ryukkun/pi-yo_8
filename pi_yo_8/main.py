@@ -131,7 +131,7 @@ class MusicBotCog(commands.Cog):
         if ctx.guild and (session := self.guild_sessions.get(ctx.guild.id)):
             if isinstance(ctx.channel, SENDABLE_CHANNEL_TYPES):
                 session.embed.record_channel_activity(ctx.channel)
-            await session.embed.build_main_embed()
+            await session.embed.refresh_main_display()
 
     @commands.command(aliases=['s'])
     async def skip(self, ctx: commands.Context, skip_input: str | None = None) -> None:
