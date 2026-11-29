@@ -99,6 +99,13 @@ async def test_maybe_preload_next_track_timing_and_conditions():
         assert service.maybe_preload_next_track(threshold_seconds=15.0) is False
         service.status.set(loop=False)
 
+        # レート制限フラグが立っている次曲は再試行しない
+        next_track.rate_limited = True
+        mock_audio.timer = 170.0
+        mock_audio.speed.get.return_value = 1.0
+        assert service.maybe_preload_next_track(threshold_seconds=15.0) is False
+        next_track.rate_limited = False
+
         # 2倍速で残り25秒(実時間12.5秒 <= 15秒) -> 次の1曲を先読みする
         mock_audio.timer = 155.0
         mock_audio.speed.get.return_value = 2.0

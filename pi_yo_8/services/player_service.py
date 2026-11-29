@@ -198,7 +198,7 @@ class PlayerService:
         next_track = upcoming[1]
         if not isinstance(next_track, Track) or next_track is current_track:
             return False
-        if next_track.is_stream_ready() or next_track.is_loading():
+        if next_track.is_stream_ready() or next_track.is_loading() or next_track.rate_limited:
             return False
 
         _log.info(f"{self.guild_name} : Preloading next track '{next_track.title}' (remaining={remaining_seconds:.1f}s)")
