@@ -64,19 +64,25 @@ async def test_get_upcoming_playlists():
     assert upcoming[0] == (2, pl1)
     assert upcoming[1] == (4, pl2)
 
+    # 単曲とプレイリストが混在する後続アイテム取得（除外指定なし／あり）
+    upcoming_all = queue.get_upcoming_queue_items(2)
+    assert upcoming_all == [(1, t1), (2, pl1)]
+
+    upcoming_excluded = queue.get_upcoming_queue_items(2, exclude_ids={id(t1)})
+    assert upcoming_excluded == [(2, pl1), (3, t2)]
+
 
 @pytest.mark.asyncio
 async def test_history_menu_items_single_tracks():
     queue = PlayQueue()
-    tracks = [Track(id=str(i), title=f"Track {i}", web_url=f"http://{i}") for i in range(10)]
+    tracks = [Track(id=str(i), title=f"Track {i}", web_url=f"http://{i}") for i in range(8)]
     queue.play_queue.extend(tracks)
 
-    # 9番目の曲 (Track 9) まで進める -> play_history は 0..8
-    await queue.next(9)
-    items = queue.get_history_menu_items(max_count=25, prev_display_count=4)
-    # 5, 6, 7, 8 は下のメニューに出るので、0..4 が古い順で返る
-    assert [label for label, _ in items] == [f"単曲 | Track {i}" for i in range(5)]
-    assert [val for _, val in items] == [f"hist:{i}" for i in range(5)]
+    # 7曲進める -> 過去の履歴は最大5件 (Track 2 .. Track 6) が古い順で返る
+    await queue.next(7)
+    items = queue.get_history_menu_items(max_past=5, max_current_pl=20)
+    assert [label for label, _ in items] == [f"単曲  │  Track {i}" for i in range(2, 7)]
+    assert [val for _, val in items] == [f"hist:{i}" for i in range(2, 7)]
 
 
 @pytest.mark.asyncio
@@ -85,24 +91,23 @@ async def test_history_menu_items_playlist_overflow_and_past_playlist():
     pl0.entries = [Track(id="a0", title="A0", web_url="http://a0")]
     await pl0.update_next_indexes()
 
-    pl1 = Playlist("Current PL", "http://pl1")
-    pl1.entries = [Track(id=f"b{i}", title=f"B{i}", web_url=f"http://b{i}") for i in range(8)]
-    pl1.cooldowns = [0] * 8
+    pl1 = Playlist("12345678901234567890", "http://pl1")
+    pl1.entries = [Track(id=f"b{i}", title=f"B{i}", web_url=f"http://b{i}") for i in range(25)]
+    pl1.cooldowns = [0] * 25
     await pl1.update_next_indexes()
 
     queue = PlayQueue()
     queue.play_queue.extend([pl0, pl1])
 
-    # pl0 を飛ばして pl1 を6曲進める（pl1.play_history は 0..5 の6曲）
+    # pl0 を飛ばして pl1 を22曲進める -> 過去PL1件 + 現PLの直近20件 (B2..B21) が返る
     assert queue.skip_to_queue_index(1) is True
-    await queue.next(6)
+    await queue.next(22)
 
-    items = queue.get_history_menu_items(max_count=25, prev_display_count=4)
-    assert items == [
-        ("Playlist | ##Past PL##", "hist:0"),
-        ("Playlist | B0", "pl_rewind:6"),
-        ("Playlist | B1", "pl_rewind:5"),
-    ]
+    items = queue.get_history_menu_items(max_past=5, max_current_pl=20)
+    assert items[0] == ("Playlist  │  Past PL", "hist:0")
+    assert len(items) == 21
+    assert items[1] == ("12345678901234…  │  B2", "pl_rewind:20")
+    assert items[-1] == ("12345678901234…  │  B21", "pl_rewind:1")
 
 
 @pytest.mark.asyncio
@@ -122,4 +127,50 @@ async def test_recall_history_item_preserves_playlist_state():
     # プレイリストの再生位置がリセットされず続きのまま
     assert pl0.next_indexes[0] == 2
     assert list(queue.play_history) == [t_cur]
+
+
+@pytest.mark.asyncio
+async def test_non_loop_playlist_advances_out_of_queue_at_end():
+    pl = Playlist("Search PL", "ytsearch30:iyowa", loop_pl=False)
+    pl.entries = [Track(id=f"p{i}", title=f"P{i}", web_url=f"http://p{i}") for i in range(3)]
+    pl.cooldowns = [0, 0, 0]
+    await pl.update_next_indexes()
+
+    t_after = Track(id="after", title="After PL", web_url="http://after")
+    queue = PlayQueue()
+    queue.play_queue.extend([pl, t_after])
+
+    # 0 -> 1 -> 2
+    assert await queue.next(1) is True
+    assert queue.get_current_raw() is pl
+    assert list(pl.next_indexes) == [1, 2]
+
+    assert await queue.next(1) is True
+    assert queue.get_current_raw() is pl
+    assert list(pl.next_indexes) == [2]
+
+    # 最終曲 (2) の次でプレイリストがキューから抜け、後続の単曲へ進む
+    assert await queue.next(1) is True
+    assert queue.get_current_raw() is t_after
+    assert list(pl.next_indexes) == []
+    # 終端後に update_next_indexes を呼んでも先頭(0)に戻らない
+    await pl.update_next_indexes()
+    assert list(pl.next_indexes) == []
+
+
+@pytest.mark.asyncio
+async def test_non_loop_playlist_skip_across_end():
+    pl = Playlist("Search PL", "ytsearch30:test", loop_pl=False)
+    pl.entries = [Track(id=f"p{i}", title=f"P{i}", web_url=f"http://p{i}") for i in range(3)]
+    pl.cooldowns = [0, 0, 0]
+    await pl.update_next_indexes()
+
+    t1 = Track(id="t1", title="T1", web_url="http://t1")
+    t2 = Track(id="t2", title="T2", web_url="http://t2")
+    queue = PlayQueue()
+    queue.play_queue.extend([pl, t1, t2])
+
+    # 0 から 4 つ進むと PL(0->1->2->終端で1消費) + t1(1消費) = t2 に着地
+    assert await queue.next(4) is True
+    assert queue.get_current_raw() is t2
 

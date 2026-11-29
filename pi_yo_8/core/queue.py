@@ -97,62 +97,67 @@ class PlayQueue:
                     break
         return upcoming
 
+    def get_upcoming_queue_items(
+        self, max_count: int = 2, exclude_ids: set[int] | None = None
+    ) -> list[tuple[int, Any]]:
+        """後続キュー(play_queue[1:])に含まれるアイテム(Playlist/Track)を最大max_count件返す。"""
+        upcoming: list[tuple[int, Any]] = []
+        for idx in range(1, len(self.play_queue)):
+            item = self.play_queue[idx]
+            if exclude_ids and not isinstance(item, Playlist) and id(item) in exclude_ids:
+                continue
+            upcoming.append((idx, item))
+            if len(upcoming) >= max_count:
+                break
+        return upcoming
+
     def get_history_menu_items(
-        self, max_count: int = 25, prev_display_count: int = 4
+        self, max_past: int = 5, max_current_pl: int = 20
     ) -> list[tuple[str, str]]:
         """
         上の履歴セレクトメニューに表示する (label, value) のリストを古い順で返す。
-        下のキューメニューに表示される直近 prev_display_count 件より前の履歴を対象とする。
+        過去のキュー履歴を最大 max_past 件、現在再生中のプレイリスト履歴を最大 max_current_pl 件取得する。
         """
-        collected: list[tuple[str, str]] = []
-        remaining_prev = prev_display_count
-
-        head = self.get_current_raw()
-        if isinstance(head, Playlist):
-            pl_hist = list(head.play_history)
-            if len(pl_hist) > remaining_prev:
-                older_count = len(pl_hist) - remaining_prev
-                # 新しい方（5個前）から古い方へ走査して枠を埋める
-                for offset in range(older_count):
-                    steps = remaining_prev + 1 + offset
-                    entry_idx = pl_hist[older_count - 1 - offset]
-                    if entry_idx < len(head.entries):
-                        entry = head.entries[entry_idx]
-                        title = getattr(entry, "title", None)
-                        if callable(title):
-                            title = title()
-                        video_title = str(title or "No Title")
-                        label = f"Playlist | {video_title}"[:100]
-                        collected.append((label, f"pl_rewind:{steps}"))
-                        if len(collected) >= max_count:
-                            collected.reverse()
-                            return collected
-            remaining_prev = max(0, remaining_prev - len(pl_hist))
-
-        # 過去のキュー履歴を新しい方から走査
+        past_collected: list[tuple[str, str]] = []
         for hist_idx in range(len(self.play_history) - 1, -1, -1):
             item = self.play_history[hist_idx]
             if isinstance(item, Playlist):
-                remaining_prev = max(0, remaining_prev - len(item.play_history))
                 pl_title = str(item.title or "No Title")
-                label = f"Playlist | ##{pl_title}##"[:100]
-                collected.append((label, f"hist:{hist_idx}"))
+                label = f"Playlist  │  {pl_title}"[:100]
+                past_collected.append((label, f"hist:{hist_idx}"))
             else:
-                if remaining_prev > 0:
-                    remaining_prev -= 1
-                    continue
                 entry_title = getattr(item, "title", None)
                 if callable(entry_title):
                     entry_title = entry_title()
                 video_title = str(entry_title or "No Title")
-                label = f"単曲 | {video_title}"[:100]
-                collected.append((label, f"hist:{hist_idx}"))
+                label = f"単曲  │  {video_title}"[:100]
+                past_collected.append((label, f"hist:{hist_idx}"))
 
-            if len(collected) >= max_count:
+            if len(past_collected) >= max_past:
                 break
+        past_collected.reverse()
 
-        collected.reverse()
-        return collected
+        current_pl_collected: list[tuple[str, str]] = []
+        head = self.get_current_raw()
+        if isinstance(head, Playlist):
+            pl_hist = list(head.play_history)
+            pl_title = str(head.title or "No Title")
+            pl_prefix = pl_title if len(pl_title) <= 15 else f"{pl_title[:14]}…"
+            target_count = min(len(pl_hist), max_current_pl)
+            for offset in range(target_count):
+                steps = 1 + offset
+                entry_idx = pl_hist[len(pl_hist) - 1 - offset]
+                if entry_idx < len(head.entries):
+                    entry = head.entries[entry_idx]
+                    title = getattr(entry, "title", None)
+                    if callable(title):
+                        title = title()
+                    video_title = str(title or "No Title")
+                    label = f"{pl_prefix}  │  {video_title}"[:100]
+                    current_pl_collected.append((label, f"pl_rewind:{steps}"))
+            current_pl_collected.reverse()
+
+        return past_collected + current_pl_collected
 
     def skip_to_queue_index(self, target_index: int) -> bool:
         """指定したキューインデックスのアイテムが先頭になるまで進める。"""

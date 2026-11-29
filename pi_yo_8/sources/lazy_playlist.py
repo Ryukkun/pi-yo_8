@@ -8,7 +8,7 @@ from pi_yo_8.core.track import Track
 from pi_yo_8.sources.extractor import YTDLP_VIDEO_PARAMS
 from pi_yo_8.sources.http import is_url_accessible
 from pi_yo_8.sources.manager import YTDLPManager
-from pi_yo_8.sources.mapper import map_info_to_track
+from pi_yo_8.sources.mapper import is_playable_entry, map_info_to_track
 from pi_yo_8.sources.matcher import select_best_youtube_candidate
 from pi_yo_8.sources.status import StatusManager, YTDLPInfoType
 
@@ -65,7 +65,7 @@ class LazyPlaylist(Playlist):
             return
         try:
             async for entry in self._generator:
-                if entry.get("duration") is None and entry.get("channel") is None and entry.get("view_count") is None:
+                if not is_playable_entry(entry):
                     continue
                 track = map_info_to_track(entry)
                 track.playlist_title = track.playlist_title or self.title
@@ -90,20 +90,16 @@ class LazyPlaylist(Playlist):
         if self.status.random_pl:
             return
 
-        if not self.next_indexes and self.entries:
-            self.next_indexes.append(0)
-
         while len(self.next_indexes) < length:
-            i = (self.next_indexes[-1] + 1) if self.next_indexes else 0
-            if i >= len(self.entries):
-                if self.decompress_task.done():
-                    if not self.status.loop_pl or not self.entries:
-                        break
-                    self.next_indexes.append(i % len(self.entries))
-                else:
-                    break
+            if self.next_indexes:
+                i = self.next_indexes[-1] + 1
+            elif self.play_history:
+                i = self.play_history[-1] + 1
             else:
-                self.next_indexes.append(i)
+                i = 0
+            if i >= len(self.entries):
+                break
+            self.next_indexes.append(i)
 
     async def set_next_index_by_video_id(self, video_id: str) -> bool:
         entry_index = 0
@@ -141,7 +137,9 @@ class LazyPlaylist(Playlist):
                     )
                     return None
                 _log.warning(f"Track '{current_track.title}' could not be played. Skipping to next.")
-                await self.next()
+                remaining = await self.next()
+                if remaining > 0:
+                    return None
                 return await self.get_current_track()
         return None
 

@@ -68,6 +68,8 @@ class PlayerService:
 
         self.reset_failure_state()
         self.queue.play_queue.append(result)
+        if len(self.queue.play_queue) == 1 and isinstance(result, LazyPlaylist):
+            self.status = result.status
         if not self.player_track.has_audio_data():
             await self.play_loop()
         if self.player_track.has_audio_data():
@@ -100,14 +102,18 @@ class PlayerService:
             return None
         if isinstance(raw, LazyPlaylist):
             track = await raw.get_current_track()
-            if track is None and raw.next_indexes:
+            if track is not None:
+                return track
+            if raw.next_indexes:
                 idx = raw.next_indexes[0]
                 if idx < len(raw.entries) and raw.entries[idx].rate_limited:
                     self.stop_reason = (
                         "yt-dlpへのリクエストが集中しているため一時的に停止しました。"
                         "少し待ってから ▶ で再開してください。"
                     )
-            return track
+                    return None
+            await self._advance_and_update_status(1)
+            return await self.get_current_playable_track()
         if isinstance(raw, Track):
             if await ensure_track_playable(raw, on_status=self.on_status_report):
                 return raw
@@ -224,6 +230,8 @@ class PlayerService:
             if isinstance(head, LazyPlaylist):
                 self.status = head.status
                 if not head.next_indexes:
+                    if head.entries:
+                        head.next_indexes.append(0)
                     await head.update_next_indexes()
             await self.play_loop()
             if self.player_track.is_paused():
