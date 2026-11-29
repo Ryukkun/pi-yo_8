@@ -59,7 +59,7 @@ class PlayPauseButton(discord.ui.Button):
         await interaction.response.defer()
 
         if self.guild_session.music.player_track.is_paused():
-            self.guild_session.music.player_track.resume()
+            await self.guild_session.music.resume_or_play()
         elif self.guild_session.music.player_track.has_audio_data():
             self.guild_session.music.player_track.pause()
         await self.guild_session.embed.refresh_main_display()

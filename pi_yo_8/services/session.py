@@ -117,6 +117,7 @@ class GuildSession:
             speed=self.music.player_track.speed.get(),
             pitch=self.music.player_track.pitch.get(),
             statuses=status_snaps,
+            stop_reason=self.music.stop_reason,
         )
 
     def register_status_manager(self, sm: StatusManager) -> None:

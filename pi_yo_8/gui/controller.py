@@ -164,6 +164,8 @@ class EmbedController:
     def render_embeds_from_snapshot(self, snap: PlaybackSnapshot) -> list[Embed]:
         embeds: list[Embed] = []
         error_lines: list[str] = []
+        if snap.stop_reason:
+            error_lines.append(f"**再生停止**\n```\n{snap.stop_reason}\n```")
         for status in snap.statuses:
             if status.recent_errors:
                 display_name = f"[{status.name}]({status.url})" if UrlAnalyzer(status.url).is_url else status.name

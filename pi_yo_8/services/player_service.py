@@ -20,6 +20,9 @@ re_skip_set_m = re.compile(r'^(\d+)[:;,](\d+)$')
 
 
 class PlayerService:
+    MAX_CONSECUTIVE_QUICK_ENDS = 3
+    QUICK_END_SECONDS = 1.0
+
     def __init__(
         self,
         guild_name: str,
@@ -35,16 +38,35 @@ class PlayerService:
         self.on_track_change = on_track_change
         self.last_played_url: str | None = None
         self.last_played_time: float = 0.0
+        self._consecutive_quick_ends: int = 0
+        self.stop_reason: str | None = None
+
+    def reset_failure_state(self) -> None:
+        """連続失敗カウントと停止理由をリセットする。"""
+        self._consecutive_quick_ends = 0
+        self.stop_reason = None
+
+    async def resume_or_play(self) -> None:
+        """一時停止中なら再開し、停止状態でもキューに曲があれば現在位置から再生する。"""
+        self.reset_failure_state()
+        if self.player_track.has_audio_data():
+            self.player_track.resume()
+            return
+        if self.queue.play_queue:
+            await self.play_loop()
+            if self.player_track.has_audio_data():
+                self.player_track.resume()
 
     async def enqueue(self, query: str) -> None:
         if not query:
-            self.player_track.resume()
+            await self.resume_or_play()
             return
 
         result, _ = await TrackResolver.resolve(query, on_status=self.on_status_report)
         if not result:
             return
 
+        self.reset_failure_state()
         self.queue.play_queue.append(result)
         if not self.player_track.has_audio_data():
             await self.play_loop()
@@ -53,13 +75,14 @@ class PlayerService:
 
     async def play(self, query: str) -> None:
         if not query:
-            self.player_track.resume()
+            await self.resume_or_play()
             return
 
         result, _ = await TrackResolver.resolve(query, on_status=self.on_status_report)
         if not result:
             return
 
+        self.reset_failure_state()
         if self.queue.play_queue:
             await self._advance_and_update_status(ignore_playlist=True)
         self.queue.play_queue.appendleft(result)
@@ -76,12 +99,24 @@ class PlayerService:
         if not raw:
             return None
         if isinstance(raw, LazyPlaylist):
-            return await raw.get_current_track()
+            track = await raw.get_current_track()
+            if track is None and raw.next_indexes:
+                idx = raw.next_indexes[0]
+                if idx < len(raw.entries) and raw.entries[idx].rate_limited:
+                    self.stop_reason = (
+                        "yt-dlpへのリクエストが集中しているため一時的に停止しました。"
+                        "少し待ってから ▶ で再開してください。"
+                    )
+            return track
         if isinstance(raw, Track):
             if await ensure_track_playable(raw, on_status=self.on_status_report):
                 return raw
             if raw.rate_limited:
                 _log.warning(f"{self.guild_name} : Track '{raw.title}' rate-limited. Stopping without skipping.")
+                self.stop_reason = (
+                    "yt-dlpへのリクエストが集中しているため一時的に停止しました。"
+                    "少し待ってから ▶ で再開してください。"
+                )
                 return None
             # 再生不能なら次へスキップ
             await self.skip_tracks(1)
@@ -93,7 +128,26 @@ class PlayerService:
         if current_raw:
             url_match = (played_url is not None and self.last_played_url == played_url)
             elapsed = time.time() - played_at
-            quick_end = (played_at > 0.0) and (elapsed <= 0.5)
+            quick_end = (played_at > 0.0) and (elapsed <= self.QUICK_END_SECONDS)
+            if played_at > 0.0:
+                if quick_end:
+                    self._consecutive_quick_ends += 1
+                else:
+                    self._consecutive_quick_ends = 0
+
+            if self._consecutive_quick_ends >= self.MAX_CONSECUTIVE_QUICK_ENDS:
+                self.stop_reason = (
+                    f"再生が{self.MAX_CONSECUTIVE_QUICK_ENDS}回連続で失敗したため停止しました。"
+                    "少し待ってから ▶ またはスキップで再開してください。"
+                )
+                _log.warning(
+                    f"{self.guild_name} : Stopped playback after {self._consecutive_quick_ends} consecutive quick ends."
+                )
+                self.player_track.pause()
+                if self.on_track_change:
+                    self.on_track_change()
+                return
+
             if not self.status.loop and (url_match or quick_end):
                 if quick_end:
                     _log.warning(f"{self.guild_name} : Track ended abruptly ({elapsed:.3f}s). Advancing queue.")
@@ -101,6 +155,7 @@ class PlayerService:
 
         track = await self.get_current_playable_track()
         if track and track.is_stream_ready():
+            self.stop_reason = None
             self.last_played_url = track.stream_info.url if track.stream_info else None
             self.last_played_time = time.time()
             _log.info(f"{self.guild_name} : Now Playing '{track.title}' [{track.web_url}] [Queue items: {len(self.queue.play_queue)}]")
@@ -138,19 +193,21 @@ class PlayerService:
     async def skip_tracks(self, count: int = 1) -> None:
         if count == 0:
             return
+        self.reset_failure_state()
         res = await self._advance_and_update_status(count)
         if not res:
             return
         await self.play_loop()
-        if self.player_track.is_paused():
+        if self.player_track.has_audio_data() and self.player_track.is_paused():
             self.player_track.resume()
 
     async def skip_to_queue_index(self, target_index: int) -> None:
         if not self.queue.skip_to_queue_index(target_index):
             return
+        self.reset_failure_state()
         self._sync_head_status()
         await self.play_loop()
-        if self.player_track.is_paused():
+        if self.player_track.has_audio_data() and self.player_track.is_paused():
             self.player_track.resume()
 
     async def select_history(self, action_value: str) -> None:
