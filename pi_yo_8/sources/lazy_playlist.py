@@ -9,6 +9,7 @@ from pi_yo_8.sources.extractor import YTDLP_VIDEO_PARAMS
 from pi_yo_8.sources.http import is_url_accessible
 from pi_yo_8.sources.manager import YTDLPManager
 from pi_yo_8.sources.mapper import is_playable_entry, map_info_to_track
+from pi_yo_8.sources.matcher import select_best_youtube_candidate
 from pi_yo_8.sources.status import StatusManager, YTDLPInfoType
 
 _log = logging.getLogger(__name__)
@@ -100,8 +101,6 @@ class LazyPlaylist(Playlist):
                 break
             self.next_indexes.append(i)
 
-        self._preload_upcoming_entries()
-
     async def set_next_index_by_video_id(self, video_id: str) -> bool:
         entry_index = 0
         while True:
@@ -112,19 +111,8 @@ class LazyPlaylist(Playlist):
             if entry.id == video_id or (entry.raw_info and entry.raw_info.get("id") == video_id):
                 self.next_indexes.clear()
                 self.next_indexes.append(entry_index)
-                self._preload_upcoming_entries()
                 return True
             entry_index += 1
-
-    def _preload_upcoming_entries(self, count: int = 2) -> None:
-        if not self.next_indexes:
-            return
-        for i in range(min(len(self.next_indexes), count)):
-            idx = self.next_indexes[i]
-            if idx < len(self.entries):
-                entry = self.entries[idx]
-                if not entry.is_stream_ready() and not entry.is_loading():
-                    asyncio.create_task(ensure_track_playable(entry, on_status=self.on_status))
 
     async def get_current_track(self) -> Track | None:
         if not self.next_indexes:
@@ -186,9 +174,12 @@ async def _resolve_youtube_url(
     search_query: str,
     title: str,
     on_status: Callable[[StatusManager], None] | None = None,
+    *,
+    artist: str | None = None,
+    duration: float | None = None,
 ) -> tuple[str | None, bool]:
-    """検索クエリからYouTube動画URLを1件取得する (extract_flatによる第1段階)"""
-    target_query = f"ytsearch1:{search_query}"
+    """検索クエリからYouTube動画URLを複数候補の中からスコアリングして取得する (extract_flatによる第1段階)"""
+    target_query = f"ytsearch5:{search_query}"
     _log.info(f"Searching YouTube URL for external track '{title}': {target_query}")
     extractor = YTDLPManager.get_extractor(YTDLP_VIDEO_PARAMS)
     gen, sm = extractor.extract_raw_info(target_query)
@@ -199,14 +190,35 @@ async def _resolve_youtube_url(
     if sm.is_rate_limited:
         await gen.aclose()
         return None, True
+
+    candidates: list[dict[str, Any]] = []
     try:
         async for info in gen:
-            if video_url := info.get("webpage_url") or info.get("original_url") or info.get("url"):
+            candidates.append(info)
+            if len(candidates) >= 5:
                 await gen.aclose()
-                return str(video_url), False
+                break
     except Exception as e:
         _log.error(f"Failed to search YouTube URL for '{title}': {e}", exc_info=True)
-    return None, sm.is_rate_limited
+
+    selected = select_best_youtube_candidate(
+        candidates,
+        target_title=title,
+        target_artist=artist,
+        target_duration=duration,
+    )
+    if selected is None:
+        return None, sm.is_rate_limited
+
+    best_info, best_score = selected
+    video_url = best_info.get("webpage_url") or best_info.get("original_url") or best_info.get("url")
+    if not video_url:
+        return None, sm.is_rate_limited
+    _log.info(
+        f"Matched YouTube candidate for '{title}': '{best_info.get('title')}' "
+        f"(score={best_score:.1f}, duration={best_info.get('duration')}s, url={video_url})"
+    )
+    return str(video_url), False
 
 
 async def _do_extract_stream(track: Track, on_status: Callable[[StatusManager], None] | None = None) -> bool:
@@ -218,7 +230,13 @@ async def _do_extract_stream(track: Track, on_status: Callable[[StatusManager], 
         assert isinstance(search_query, str)
         target_url = track.raw_info.get("resolved_youtube_url")
         if not target_url:
-            target_url, rate_limited = await _resolve_youtube_url(search_query, track.title, on_status)
+            target_url, rate_limited = await _resolve_youtube_url(
+                search_query,
+                track.title,
+                on_status,
+                artist=track.uploader,
+                duration=track.duration,
+            )
             if not target_url:
                 track.rate_limited = rate_limited
                 return False

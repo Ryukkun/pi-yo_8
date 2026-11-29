@@ -38,3 +38,4 @@ class PlaybackSnapshot:
     speed: float = 1.0
     pitch: int = 0
     statuses: list[StatusSnapshot] = field(default_factory=list)
+    stop_reason: str | None = None

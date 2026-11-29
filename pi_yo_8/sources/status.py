@@ -68,14 +68,6 @@ class StatusManager:
         self._errors: list[ErrorMessage] = []
         self.lock = Lock()
 
-    @property
-    def _type(self) -> YTDLPInfoType:
-        return self.info_type
-
-    @_type.setter
-    def _type(self, value: YTDLPInfoType) -> None:
-        self.info_type = value
-
     def append_error(self, error: ErrorMessage) -> None:
         with self.lock:
             self._errors.append(error)

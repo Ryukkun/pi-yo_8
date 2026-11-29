@@ -1,6 +1,5 @@
 import asyncio
 from collections import deque
-from collections.abc import Callable
 from typing import Any
 
 from pi_yo_8.core.play_mode import PlayMode
@@ -18,7 +17,6 @@ class Playlist:
         loop: bool = False,
         loop_pl: bool = False,
         random_pl: bool = False,
-        preload_callback: Callable[[list[Any]], Any] | None = None,
     ) -> None:
         self.title = title
         self.url = url
@@ -26,7 +24,6 @@ class Playlist:
         self.next_indexes: deque[int] = deque()
         self.play_history: deque[int] = deque(maxlen=200)
         self.cooldowns: list[int] = []
-        self._preload_callback = preload_callback
         self._status = PlayMode(loop, loop_pl, random_pl, on_change=self._on_status_change)
         self.random = PlaylistRandom(len(self.entries))
 
@@ -69,18 +66,6 @@ class Playlist:
                 if not self.status.loop_pl and num_entries <= i:
                     break
                 self.next_indexes.append(i % num_entries)
-        self._preload_upcoming_entries()
-
-    def _preload_upcoming_entries(self, count: int = 2) -> None:
-        if not self._preload_callback or not self.next_indexes:
-            return
-        upcoming = [
-            self.entries[self.next_indexes[i]]
-            for i in range(min(len(self.next_indexes), count))
-            if self.next_indexes[i] < len(self.entries)
-        ]
-        if upcoming:
-            self._preload_callback(upcoming)
 
     def set_next_index_by_id(self, item_id: str) -> bool:
         for i, entry in enumerate(self.entries):
@@ -88,7 +73,6 @@ class Playlist:
             if entry_id == item_id:
                 self.next_indexes.clear()
                 self.next_indexes.append(i)
-                self._preload_upcoming_entries()
                 return True
         return False
 
@@ -97,7 +81,6 @@ class Playlist:
         for _ in range(rewind_count):
             self.next_indexes.appendleft(self.play_history.pop())
         self._update_cooldowns()
-        self._preload_upcoming_entries()
         return count - rewind_count
 
     async def next(self, count: int = 1) -> int:
@@ -107,7 +90,6 @@ class Playlist:
             self.play_history.append(self.next_indexes.popleft())
             if self.next_indexes:
                 completed += 1
-        self._preload_upcoming_entries()
         self._update_cooldowns()
         return count - completed
 

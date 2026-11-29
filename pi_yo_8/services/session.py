@@ -117,6 +117,7 @@ class GuildSession:
             speed=self.music.player_track.speed.get(),
             pitch=self.music.player_track.pitch.get(),
             statuses=status_snaps,
+            stop_reason=self.music.stop_reason,
         )
 
     def register_status_manager(self, sm: StatusManager) -> None:
@@ -181,4 +182,5 @@ class GuildSession:
         else:
             self.empty_channel_loop_count = 0
 
+        self.music.maybe_preload_next_track()
         await self.embed.task_loop()
