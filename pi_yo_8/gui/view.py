@@ -171,10 +171,16 @@ class QueueSelectMenu(discord.ui.Select):
         self.view_parent = parent
         select_opt: list[discord.SelectOption] = []
         max_next = 25
-        raw_next_items = queue.get_next_items(max_next)
-        exclude_ids = {id(x) for x in raw_next_items}
-        upcoming_items = queue.get_upcoming_queue_items(2, exclude_ids=exclude_ids)
-        next_items = raw_next_items[: max(0, max_next - len(upcoming_items))]
+        next_items = queue.get_next_items(max_next)
+        # 末尾の後続キュー用に表示を縮めたら、外れた単曲も改めて候補に含める。
+        while True:
+            exclude_ids = {id(item) for item in next_items}
+            upcoming_items = queue.get_upcoming_queue_items(2, exclude_ids=exclude_ids)
+            next_limit = max_next - len(upcoming_items)
+            if len(next_items) <= next_limit:
+                break
+            next_items = next_items[:next_limit]
+
         for i, entry in enumerate(next_items):
             entry_title = getattr(entry, "title", None)
             if callable(entry_title):
